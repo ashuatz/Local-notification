@@ -1,0 +1,47 @@
+# ───────── Build outputs ─────────
+**/build/
+**/.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.packages
+
+# Flutter platform ephemerals / generated
+**/windows/flutter/ephemeral/
+**/linux/flutter/ephemeral/
+**/macos/Flutter/ephemeral/
+**/ios/Flutter/ephemeral/
+**/generated_plugin_registrant.*
+**/GeneratedPluginRegistrant.*
+
+# Android
+**/android/.gradle/
+**/android/captures/
+**/android/local.properties
+**/android/key.properties
+**/*.keystore
+**/*.jks
+
+# ───────── Node / MCP server ─────────
+**/node_modules/
+mcp-server/dist/
+
+# ───────── Runtime / generated ─────────
+.cln/
+*.cln.bak
+
+# ───────── Release artifacts ─────────
+/release/
+*-release/
+*.zip
+*.apk
+*.exe
+
+# ───────── IDE / OS ─────────
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+*.log

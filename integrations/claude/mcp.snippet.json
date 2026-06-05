@@ -1,0 +1,13 @@
+{
+  "_comment": "Merge into <project>/.mcp.json (project scope) or add via: claude mcp add --transport stdio localnotify -- node <INSTALL_DIR>/mcp-server/dist/index.js. The installer replaces <INSTALL_DIR>. Claude auto-injects CLAUDE_PROJECT_DIR.",
+  "mcpServers": {
+    "localnotify": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["<INSTALL_DIR>\\mcp-server\\dist\\index.js"],
+      "env": {
+        "CLN_AGENT": "claude"
+      }
+    }
+  }
+}

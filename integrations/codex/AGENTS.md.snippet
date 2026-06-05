@@ -1,0 +1,3 @@
+## Task-completion notifications (LocalNotification / cln)
+
+When you finish a substantive task, call the `notify` MCP tool (from the `localnotify` server) with a one- or two-sentence `summary` (`type:"complete"`, or `"error"` if it failed). If you need the user's go/no-go or next instruction, call `ask` instead — it delivers your message to the user's phone/PC and blocks until the user sends a single reply, which it returns to you; continue based on that reply. Use these only at meaningful task boundaries, not for trivial steps. If the hub is offline the tools say so — proceed without blocking.

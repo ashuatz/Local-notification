@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: "3.44.1"
+  NODE_VERSION: "22"
+
+jobs:
+  # ── Pure-Dart Hub: analyze + test ─────────────────────────────
+  hub:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - run: dart analyze
+      - run: dart test
+
+  # ── TypeScript MCP server: build ──────────────────────────────
+  mcp-server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: mcp-server/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  # ── Flutter client: analyze + test ────────────────────────────
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test   # live_hub_test / multicast test self-skip without a Hub
+
+  # ── Release artifacts (push to main / manual) ─────────────────
+  build-apk:
+    if: github.event_name != 'pull_request'
+    needs: [hub, mcp-server, app]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build apk --release
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalNotification-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+  build-windows:
+    if: github.event_name != 'pull_request'
+    needs: [hub, mcp-server, app]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build windows --release
+        working-directory: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build MCP server
+        working-directory: mcp-server
+        run: npm ci && npm run build
+      - name: Bundle MCP server (prod deps) + integrations + installer
+        shell: pwsh
+        run: |
+          $stage = "dist/LocalNotification"
+          New-Item -ItemType Directory -Force "$stage/mcp-server" | Out-Null
+          New-Item -ItemType Directory -Force "$stage/docs" | Out-Null
+          Copy-Item -Recurse app/build/windows/x64/runner/Release/* $stage/
+          Copy-Item mcp-server/package.json,mcp-server/package-lock.json "$stage/mcp-server/"
+          Copy-Item -Recurse mcp-server/dist "$stage/mcp-server/dist"
+          npm ci --omit=dev --prefix "$stage/mcp-server"
+          Copy-Item -Recurse integrations "$stage/integrations"
+          Copy-Item -Recurse installer "$stage/installer"
+          Copy-Item docs/PROTOCOL.md "$stage/docs/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalNotification-windows-x64
+          path: dist/LocalNotification
+          if-no-files-found: error

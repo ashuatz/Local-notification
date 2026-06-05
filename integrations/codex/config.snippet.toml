@@ -1,0 +1,19 @@
+# --- LocalNotification (cln) integration for Codex CLI ---
+# Merge into ~/.codex/config.toml. The installer replaces <INSTALL_DIR> (and
+# <PROJECT_DIR> if you want a fixed project label). `notify` is a root-level key
+# and must appear before any [table].
+
+notify = ["node", "<INSTALL_DIR>/integrations/codex/notify.js"]
+
+[mcp_servers.localnotify]
+command = "node"
+args = ["<INSTALL_DIR>/mcp-server/dist/index.js"]
+startup_timeout_sec = 15
+# `ask` blocks waiting for a human reply — keep the tool timeout high.
+tool_timeout_sec = 360
+
+[mcp_servers.localnotify.env]
+CLN_AGENT = "codex"
+# Codex does not auto-inject a project dir. Either set PROJECT_DIR here, or set
+# `cwd` above to the project root so the session label is meaningful.
+PROJECT_DIR = "<PROJECT_DIR>"
