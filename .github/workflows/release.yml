@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write # required to create the GitHub Release
+
+env:
+  FLUTTER_VERSION: "3.44.1"
+  NODE_VERSION: "22"
+
+jobs:
+  # ── Android APK ───────────────────────────────────────────────
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build apk --release
+        working-directory: app
+      - name: Rename
+        run: cp app/build/app/outputs/flutter-apk/app-release.apk LocalNotification.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: LocalNotification.apk
+          if-no-files-found: error
+
+  # ── Windows bundle (app + MCP + installer) ────────────────────
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build windows --release
+        working-directory: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build MCP server
+        working-directory: mcp-server
+        run: npm ci && npm run build
+      - name: Bundle + zip
+        shell: pwsh
+        run: |
+          $stage = "stage/LocalNotification"
+          New-Item -ItemType Directory -Force "$stage/mcp-server","$stage/docs" | Out-Null
+          Copy-Item -Recurse app/build/windows/x64/runner/Release/* $stage/
+          Copy-Item mcp-server/package.json,mcp-server/package-lock.json "$stage/mcp-server/"
+          Copy-Item -Recurse mcp-server/dist "$stage/mcp-server/dist"
+          npm ci --omit=dev --prefix "$stage/mcp-server"
+          Copy-Item -Recurse integrations "$stage/integrations"
+          Copy-Item -Recurse installer "$stage/installer"
+          Copy-Item docs/PROTOCOL.md "$stage/docs/"
+          Compress-Archive -Path $stage -DestinationPath LocalNotification-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: LocalNotification-windows-x64.zip
+          if-no-files-found: error
+
+  # ── Publish GitHub Release with both assets ───────────────────
+  release:
+    needs: [apk, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create / update release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: dist/*
