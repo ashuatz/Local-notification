@@ -1,4 +1,5 @@
 # LocalNotification (`cln/1`)
+<img width="2463" height="1437" alt="image" src="https://github.com/user-attachments/assets/7a4bc567-b834-4139-befe-06d6972fd4c5" />
 
 > Claude Code / Codex CLI 작업이 끝나면 같은 LAN의 PC·Android로 알림을 보내고, **답장 1개**로 세션을 이어가는 **로컬 전용(무클라우드)** 도구.
 
