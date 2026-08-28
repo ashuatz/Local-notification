@@ -5,11 +5,13 @@ import '../core/protocol.dart';
 import '../data/desktop/desktop_shell.dart';
 import '../data/hub/hub_server_controller.dart';
 import '../data/persistence/connection_history.dart';
+import '../data/persistence/ui_prefs.dart';
 import '../models/models.dart';
 import '../state/discovery_providers.dart';
 import '../state/history_providers.dart';
 import '../state/hub_host_providers.dart';
 import '../state/providers.dart';
+import '../state/ui_prefs_providers.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -82,12 +84,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       appBar: AppBar(
         title: const Text('LocalNotification'),
         actions: [
-          if (s.notifications.isNotEmpty)
-            IconButton(
-              tooltip: 'Clear all',
-              icon: const Icon(Icons.delete_sweep_outlined),
-              onPressed: () => ref.read(connProvider.notifier).clearAll(),
-            ),
           Padding(padding: const EdgeInsets.only(right: 12), child: _StatusChip(s)),
         ],
       ),
@@ -105,23 +101,68 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             onHistoryPick: _fill,
           ),
           if (s.status == ConnStatus.disconnected) _DiscoveredHubs(onPick: _connectTo),
-          if (connected && s.sessions.isNotEmpty) _SessionStrip(sessions: s.sessionList),
           const Divider(height: 1),
-          Expanded(
-            child: s.notifications.isEmpty
-                ? const _Empty()
-                : ListView.builder(
-                    padding: const EdgeInsets.all(8),
-                    itemCount: s.notifications.length,
-                    itemBuilder: (c, i) {
-                      final n = s.notifications[i];
-                      final answered = n.requestId != null && s.answered.contains(n.requestId);
-                      return _DismissibleNotification(n: n, answered: answered);
-                    },
-                  ),
-          ),
+
+          // Messages are the primary content — they get all the leftover space.
+          Expanded(child: _MessagesPane(state: s)),
+
+          // Sessions live at the bottom, deliberately de-emphasised.
+          if (connected) _SessionsPanel(state: s),
         ],
       ),
+    );
+  }
+}
+
+/// The main feed: a slim header (count + 모두 지우기) over the notification list.
+class _MessagesPane extends ConsumerWidget {
+  final ConnState state;
+  const _MessagesPane({required this.state});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final hasMessages = state.notifications.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 6, 6, 0),
+          child: Row(
+            children: [
+              Text(
+                '메시지 ${state.notifications.length}',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.outline,
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                onPressed:
+                    hasMessages ? () => ref.read(connProvider.notifier).clearAll() : null,
+                icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                label: const Text('모두 지우기'),
+                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: !hasMessages
+              ? const _Empty()
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                  itemCount: state.notifications.length,
+                  itemBuilder: (c, i) {
+                    final n = state.notifications[i];
+                    final answered =
+                        n.requestId != null && state.answered.contains(n.requestId);
+                    return _DismissibleNotification(n: n, answered: answered);
+                  },
+                ),
+        ),
+      ],
     );
   }
 }
@@ -140,7 +181,10 @@ class _CompactView extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _CompactStatusBar(state: state),
+            _CompactStatusBar(
+              state: state,
+              onClearAll: () => ref.read(connProvider.notifier).clearAll(),
+            ),
             Expanded(
               child: latest == null
                   ? Center(
@@ -177,7 +221,8 @@ class _CompactView extends ConsumerWidget {
 
 class _CompactStatusBar extends StatelessWidget {
   final ConnState state;
-  const _CompactStatusBar({required this.state});
+  final VoidCallback onClearAll;
+  const _CompactStatusBar({required this.state, required this.onClearAll});
 
   @override
   Widget build(BuildContext context) {
@@ -210,6 +255,16 @@ class _CompactStatusBar extends StatelessWidget {
                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
               ),
             ),
+            if (state.notifications.isNotEmpty)
+              IconButton(
+                tooltip: '모두 지우기',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 24),
+                iconSize: 18,
+                icon: const Icon(Icons.delete_sweep_outlined),
+                onPressed: onClearAll,
+              ),
           ],
         ),
       ),
@@ -512,6 +567,162 @@ class _DiscoveredHubs extends ConsumerWidget {
   }
 }
 
+/// Bottom-of-screen, de-emphasised list of the sessions on the connected Hub.
+///
+/// Ordering is stable (see [ConnState.sessionList]) so heartbeats never reshuffle
+/// the strip, and both toggles persist through [uiPrefsProvider].
+class _SessionsPanel extends ConsumerWidget {
+  final ConnState state;
+  const _SessionsPanel({required this.state});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cs = Theme.of(context).colorScheme;
+    final prefs = ref.watch(uiPrefsProvider);
+
+    final running = state.runningSessions;
+    final idle = state.idleSessions;
+
+    final visible = <LlmSession>[
+      ...running,
+      if (prefs.showIdleSessions) ...idle,
+    ];
+
+    // Short/floating windows can't afford the chip strip — collapse to the
+    // header only without touching the persisted preference.
+    final short = MediaQuery.of(context).size.height < 420;
+    final showBody = prefs.sessionsPanelExpanded && !short;
+
+    return Material(
+      color: cs.surfaceContainerLow,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(height: 1),
+          Opacity(
+            opacity: 0.78,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 32,
+                  child: _SessionsHeader(
+                    runningCount: running.length,
+                    idleCount: idle.length,
+                    prefs: prefs,
+                  ),
+                ),
+                if (showBody)
+                  SizedBox(
+                    height: 48,
+                    child: _SessionsBody(sessions: visible, idleCount: idle.length),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The always-visible one-line header of the sessions panel.
+class _SessionsHeader extends ConsumerWidget {
+  final int runningCount;
+  final int idleCount;
+  final UiPrefs prefs;
+
+  const _SessionsHeader({
+    required this.runningCount,
+    required this.idleCount,
+    required this.prefs,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+
+    final summary = StringBuffer('세션 · 실행 중 $runningCount');
+    if (idleCount > 0) summary.write(' · 유휴 $idleCount');
+
+    final showIdleToggle = idleCount > 0 || prefs.showIdleSessions;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+      child: Row(
+        children: [
+          Icon(Icons.dashboard_customize_outlined, size: 15, color: muted),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              summary.toString(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(color: muted),
+            ),
+          ),
+          if (showIdleToggle)
+            TextButton(
+              onPressed: () => ref.read(uiPrefsProvider.notifier).toggleShowIdleSessions(),
+              style: TextButton.styleFrom(
+                foregroundColor: muted,
+                visualDensity: VisualDensity.compact,
+                textStyle: theme.textTheme.labelSmall,
+                minimumSize: Size.zero,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(prefs.showIdleSessions ? '유휴 숨김' : '유휴 표시'),
+            ),
+          IconButton(
+            tooltip: prefs.sessionsPanelExpanded ? '세션 숨기기' : '세션 보기',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 24),
+            iconSize: 18,
+            color: muted,
+            icon: Icon(
+              prefs.sessionsPanelExpanded ? Icons.expand_more : Icons.expand_less,
+            ),
+            onPressed: () => ref.read(uiPrefsProvider.notifier).toggleSessionsPanel(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Expanded content of the sessions panel: a horizontal strip of session chips.
+class _SessionsBody extends StatelessWidget {
+  final List<LlmSession> sessions;
+  final int idleCount;
+  const _SessionsBody({required this.sessions, required this.idleCount});
+
+  @override
+  Widget build(BuildContext context) {
+    if (sessions.isEmpty) {
+      final theme = Theme.of(context);
+
+      final message = idleCount > 0
+          ? '실행 중인 세션 없음 · 유휴 $idleCount개는 「유휴 표시」로 볼 수 있음'
+          : '실행 중인 세션 없음';
+
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 0, 12, 10),
+        child: Text(
+          message,
+          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline),
+        ),
+      );
+    }
+
+    return _SessionStrip(sessions: sessions);
+  }
+}
+
 class _SessionStrip extends StatelessWidget {
   final List<LlmSession> sessions;
   const _SessionStrip({required this.sessions});
@@ -519,19 +730,56 @@ class _SessionStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 56,
+      height: 48,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
         itemCount: sessions.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (c, i) {
-          final s = sessions[i];
-          return Chip(
-            avatar: AgentBadge(agent: s.agent),
-            label: Text('${s.label}${s.state == SessState.waiting ? ' · waiting' : ''}'),
-          );
-        },
+        itemBuilder: (c, i) => _SessionChip(session: sessions[i]),
+      ),
+    );
+  }
+}
+
+/// One session chip. Idle sessions are outlined-only so running work stands out.
+class _SessionChip extends StatelessWidget {
+  final LlmSession session;
+  const _SessionChip({required this.session});
+
+  static String suffixFor(SessionActivity a) {
+    switch (a) {
+      case SessionActivity.waiting:
+        return ' · 답장 대기';
+      case SessionActivity.attention:
+        return ' · 입력 필요';
+      case SessionActivity.idle:
+        return ' · 유휴';
+      case SessionActivity.working:
+        return '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final activity = session.activity;
+    final isIdle = activity == SessionActivity.idle;
+
+    final label = '${session.label}${suffixFor(activity)}';
+
+    return Chip(
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      avatar: AgentBadge(agent: session.agent),
+      backgroundColor: isIdle ? Colors.transparent : cs.surfaceContainerHigh,
+      side: BorderSide(color: isIdle ? cs.outlineVariant : Colors.transparent),
+      label: Text(
+        label,
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: isIdle ? cs.outline : cs.onSurfaceVariant,
+        ),
       ),
     );
   }

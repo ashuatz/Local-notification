@@ -18,6 +18,12 @@ class HubEndpoint {
   String toString() => '$host:$port';
 }
 
+/// Derived, UI-facing activity of a session (see CLAUDE.md / PROTOCOL.md).
+///
+/// The Hub owns [LlmSession.state] and [LlmSession.lastNotificationType]; the
+/// client only maps them onto something the session strip can render.
+enum SessionActivity { working, waiting, attention, idle }
+
 class LlmSession {
   final String sessionId;
   final String label;
@@ -49,6 +55,31 @@ class LlmSession {
         lastSeen: (j['lastSeen'] is num) ? (j['lastSeen'] as num).toInt() : 0,
         lastNotificationType: j['lastNotificationType']?.toString(),
       );
+
+  /// What the session is doing right now, derived from the Hub-owned fields.
+  ///
+  /// The Hub clears [lastNotificationType] when a new turn starts and when a
+  /// reply is consumed, so a session that reported `complete` and then got a
+  /// new prompt flips back to [SessionActivity.working] on its own.
+  SessionActivity get activity {
+    if (state == SessState.ended) return SessionActivity.idle;
+
+    if (state == SessState.waiting) return SessionActivity.waiting;
+
+    if (lastNotificationType == NotifType.needsInput) {
+      return SessionActivity.attention;
+    }
+
+    if (lastNotificationType == NotifType.complete ||
+        lastNotificationType == NotifType.error) {
+      return SessionActivity.idle;
+    }
+
+    return SessionActivity.working;
+  }
+
+  /// True while the session still has work in flight (or wants the user).
+  bool get isRunning => activity != SessionActivity.idle;
 }
 
 class AppNotification {

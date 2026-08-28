@@ -25,7 +25,90 @@ void main() {
     expect(r.heartbeat('x', 'active'), isFalse);
   });
 
+  test('turnStart marks working: active + lastNotificationType cleared', () {
+    final r = SessionRegistry();
+    r.register(_s('a', started: 1, seen: 1));
+    r.touch('a', state: 'waiting', lastNotificationType: 'needs_input');
+
+    expect(r.turnStart('a', now: 5000), isTrue);
+
+    final s = r.byId('a')!;
+    expect(s.state, 'active');
+    expect(s.lastNotificationType, isNull);
+    expect(s.lastSeen, 5000);
+  });
+
+  test('turnStart on unknown session returns false', () {
+    final r = SessionRegistry();
+    expect(r.turnStart('nope'), isFalse);
+  });
+
+  test('turnStart emits an updated change', () async {
+    final r = SessionRegistry();
+    r.register(_s('a'));
+
+    final kinds = <RegistryChangeKind>[];
+    final sub = r.changes.listen((c) => kinds.add(c.kind));
+    r.turnStart('a');
+    r.turnStart('unknown');
+    await Future<void>.delayed(Duration.zero);
+    await sub.cancel();
+
+    expect(kinds, [RegistryChangeKind.updated]);
+  });
+
+  test('heartbeat "active" does not downgrade a session with an open ask', () {
+    final r = SessionRegistry();
+    r.register(_s('a', started: 1, seen: 1));
+    r.touch('a', state: SessionState.waiting, lastNotificationType: 'needs_input');
+
+    expect(r.heartbeat('a', SessionState.active, now: 9000, hasOpenReply: true), isTrue);
+
+    final s = r.byId('a')!;
+    expect(s.state, SessionState.waiting, reason: 'the ask is still open');
+    expect(s.lastSeen, 9000, reason: 'liveness is still refreshed');
+  });
+
+  test('heartbeat "active" clears waiting once no reply request is open', () {
+    final r = SessionRegistry();
+    r.register(_s('a', started: 1, seen: 1));
+    r.touch('a', state: SessionState.waiting);
+
+    r.heartbeat('a', SessionState.active, now: 9000);
+
+    expect(r.byId('a')!.state, SessionState.active);
+  });
+
+  test('heartbeat with an open ask still applies non-active states', () {
+    final r = SessionRegistry();
+    r.register(_s('a', started: 1, seen: 1));
+    r.touch('a', state: SessionState.waiting);
+
+    r.heartbeat('a', SessionState.ended, now: 9000, hasOpenReply: true);
+
+    expect(r.byId('a')!.state, SessionState.ended);
+  });
+
+  test('newestActiveByProject can exclude sessions blocked on an ask', () {
+    final r = SessionRegistry();
+    r.register(_s('a', started: 10));
+    r.register(_s('b', started: 20));
+    r.touch('b', state: SessionState.waiting);
+
+    expect(r.newestActiveByProject('/p', 'claude')?.sessionId, 'b');
+    expect(r.newestActiveByProject('/p', 'claude', excludeWaiting: true)?.sessionId, 'a');
+  });
+
+  test('newestActiveByProject returns null when only waiting sessions match', () {
+    final r = SessionRegistry();
+    r.register(_s('a', started: 10));
+    r.touch('a', state: SessionState.waiting);
+
+    expect(r.newestActiveByProject('/p', 'claude', excludeWaiting: true), isNull);
+  });
+
   test('sweep evicts stale sessions', () {
+
     final r = SessionRegistry(ttl: const Duration(milliseconds: 100));
     r.register(_s('a', started: 0, seen: 0));
     r.sweep(now: 1000);

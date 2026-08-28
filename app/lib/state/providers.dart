@@ -46,11 +46,48 @@ class ConnState {
         error: error ?? this.error,
       );
 
+  /// All sessions in a STABLE order.
+  ///
+  /// Deliberately NOT sorted by `lastSeen`: every session heartbeats on its own
+  /// 15s phase, which made the strip reshuffle constantly. `startedAt` never
+  /// changes, and `sessionId` breaks ties for sessions started in the same ms.
   List<LlmSession> get sessionList {
     final l = sessions.values.toList();
-    l.sort((a, b) => b.lastSeen.compareTo(a.lastSeen));
+    l.sort(_byStartOrder);
     return l;
   }
+
+  /// Sessions with work in flight (or waiting on the user), stable-ordered.
+  List<LlmSession> get runningSessions =>
+      sessionList.where((s) => s.isRunning).toList();
+
+  /// Sessions that already reported `complete`/`error`, stable-ordered.
+  List<LlmSession> get idleSessions =>
+      sessionList.where((s) => !s.isRunning).toList();
+
+  static int _byStartOrder(LlmSession a, LlmSession b) {
+    final byStart = a.startedAt.compareTo(b.startedAt);
+    if (byStart != 0) return byStart;
+
+    return a.sessionId.compareTo(b.sessionId);
+  }
+}
+
+/// Upserts [n] into [list] keyed by `notificationId`.
+///
+/// The Hub re-broadcasts with the SAME `notificationId` when an mcp `notify`
+/// upgrades an earlier hook `notify` within its dedup window (PROTOCOL.md §4)
+/// — so a naive prepend would leave two list entries sharing one
+/// `notificationId`, which then collide as duplicate `Dismissible` keys and
+/// crash the widget tree. An existing entry is replaced in place (keeping its
+/// position in the feed); a genuinely new id is prepended as the newest one.
+List<AppNotification> upsertNotification(List<AppNotification> list, AppNotification n) {
+  final i = list.indexWhere((e) => e.notificationId == n.notificationId);
+  if (i == -1) return [n, ...list];
+
+  final updated = [...list];
+  updated[i] = n;
+  return updated;
 }
 
 /// Overridden in main() with a platform NotificationService.
@@ -101,8 +138,20 @@ class ConnNotifier extends Notifier<ConnState> {
       state = state.copyWith(sessions: m);
     } else if (type == 'notification') {
       final n = AppNotification.fromJson(Map<String, dynamic>.from(e['notification'] as Map));
-      state = state.copyWith(notifications: [n, ...state.notifications].take(200).toList());
-      ref.read(notificationServiceProvider).show(n);
+      final existingIdx =
+          state.notifications.indexWhere((e) => e.notificationId == n.notificationId);
+      final priorSummary = existingIdx == -1 ? null : state.notifications[existingIdx].summary;
+
+      state = state.copyWith(
+        notifications: upsertNotification(state.notifications, n).take(200).toList(),
+      );
+
+      // Skip the OS toast for a same-id upgrade whose visible text didn't
+      // change — avoids a double popup for a hook->mcp upgrade that repeats
+      // the same summary; an enriched/changed summary still gets shown.
+      if (existingIdx == -1 || priorSummary != n.summary) {
+        ref.read(notificationServiceProvider).show(n);
+      }
     } else if (type == 'reply_consumed') {
       final rid = e['requestId']?.toString();
       if (rid != null) state = state.copyWith(answered: {...state.answered, rid});

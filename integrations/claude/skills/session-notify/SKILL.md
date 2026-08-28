@@ -18,5 +18,6 @@ You have two MCP tools from the `localnotify` server that reach the user's Local
 ## Guidance
 - Use these only at **meaningful task boundaries**, never on trivial intermediate steps.
 - Keep summaries short and human-readable.
+- Write `summary` in the language the user is conversing in (Korean user → Korean), 1–2 sentences: it lands as a phone notification, not as terminal output. No markdown, no code blocks.
 - Prefer `ask` when the next step genuinely depends on the user; prefer `notify` when you're just reporting done.
 - If the hub is offline, the tools return a note saying so — proceed sensibly without blocking.

@@ -117,4 +117,29 @@ void main() {
     expect(reg.byId('s1')!.state, 'waiting');
     expect(rep.isOpen(res['requestId'] as String), isTrue);
   });
+
+  test('notify correlation still matches a session blocked on an ask', () {
+    // Only the activity path excludes `waiting`; /notify must be unchanged so a
+    // hook Stop notification still lands on the session that is asking.
+    reg.register(s('s1', started: 1));
+    reg.touch('s1', state: SessionState.waiting);
+
+    final res = n.ingest({
+      'protocol': kProtocol,
+      'projectDir': '/p',
+      'agent': 'claude',
+      'type': 'complete',
+      'summary': 'x',
+      'source': 'hook',
+    });
+
+    expect(res['matchedSessionId'], 's1');
+  });
+
+  test('hasValidProtocol enforces PROTOCOL §0 tagging', () {
+    expect(Notifier.hasValidProtocol({'protocol': kProtocol}), isTrue);
+    expect(Notifier.hasValidProtocol({}), isFalse);
+    expect(Notifier.hasValidProtocol({'protocol': 'cln/2'}), isFalse);
+    expect(Notifier.hasValidProtocol({'protocol': 1}), isFalse);
+  });
 }

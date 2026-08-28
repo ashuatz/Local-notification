@@ -42,7 +42,7 @@ hooks) are always trusted-local. LAN clients are **remote** and must authenticat
 | Endpoint | trusted-local | remote |
 |---|---|---|
 | `/health`, `/info`, `/pair/*` | open | open (pairing bootstrap) |
-| `/sessions/*` (lifecycle), `/notify`, `/reply/wait` | open | token required |
+| `/sessions/*` (lifecycle: register/heartbeat/deregister/**activity**), `/notify`, `/reply/wait` | open | token required |
 | `/sessions` (list), `/reply`, WebSocket `/ws` | open | token required |
 
 - **Pairing flow** (remote client obtains a token):
@@ -68,7 +68,9 @@ Agent            : "claude" | "codex" | "other"
 NotificationSource : "hook" | "mcp"
 ```
 
-`waiting` = an `ask` is outstanding (session is blocked on a human reply).
+`waiting` = an `ask` is outstanding (session is blocked on a human reply). It is cleared when the
+reply is consumed **or when the reply request's deadline passes** (see §4 reply path). A `heartbeat`
+never clears it.
 
 ---
 
@@ -88,6 +90,26 @@ NotificationSource : "hook" | "mcp"
   "lastNotificationType": "complete" | null
 }
 ```
+
+#### Derived activity (non-normative, client-side)
+
+Clients render a session's *activity* from two fields — the Hub does not send a separate
+"activity" field, it only maintains `state` + `lastNotificationType`:
+
+| Condition (first match wins) | Derived activity | Meaning |
+|---|---|---|
+| `state == "ended"` | **idle** | the session is over — takes precedence over everything below, including a sticky `lastNotificationType` |
+| `state == "waiting"` | **waiting** | an `ask` is outstanding, awaiting a human reply |
+| `lastNotificationType == "needs_input"` | **attention** | permission / idle prompt raised by the Notification hook |
+| `lastNotificationType ∈ {"complete","error"}` | **idle** | the turn finished; nothing is running |
+| otherwise (`null` or `"custom"`) | **working** | the agent is mid-turn |
+
+`lastNotificationType` is **sticky**: it is set by `/notify` and stays until something proves the
+session is busy again. It is cleared back to `null` by:
+- `POST /sessions/activity {event:"turn_start"}` (a new turn began),
+- a consumed reply (`POST /reply` or the WS `reply` frame) — answering an `ask` resumes the turn, and
+- the reply request timing out (deadline reached with no reply) — the Hub applies the same
+  `turn_start` effect.
 
 ### Notification
 ```json
@@ -138,13 +160,47 @@ NotificationSource : "hook" | "mcp"
   → `200 {ok:true, heartbeatSec:15}`
 - `POST /sessions/heartbeat`
   body `{protocol, sessionId, state}` → `200 {ok:true}` · `404 {ok:false,error:"unknown_session"}` (client must re-register)
+  - The Hub refreshes `lastSeen` and applies `state`, **except** that `state:"active"` does **not**
+    clear `waiting` while the Hub still holds an open reply request for that session (the 15s
+    heartbeat is coarser than the `ask` lifetime). Producers SHOULD report `state:"waiting"` for the
+    whole duration of a blocked `ask` (the MCP server does).
 - `POST /sessions/deregister`
   body `{protocol, sessionId}` → `200 {ok:true}`
+
+### Activity signal — turn start (trusted-local; remote ⇒ token)
+- `POST /sessions/activity`
+  body `{protocol, sessionId?:string|null, projectDir, agent, event:"turn_start", ts?, meta?}`
+  → `200 {ok:true, matchedSessionId:"uuid"|null}`
+  - **Correlation** — the `/notify` keystone rule below, **except that sessions in `state:"waiting"`
+    are excluded from the `projectDir`+`agent` fallback**: a hook signal carries no `sessionId`, and
+    re-activating a session blocked on an `ask` would hide the pending question. An explicit, known
+    `sessionId` still matches a `waiting` session. If only `waiting` sessions match → unmatched
+    (`matchedSessionId:null`).
+  - On a match the Hub sets `state:"active"`, clears `lastNotificationType` to `null`, refreshes
+    `lastSeen`, and emits a WS `session_updated`. Derived activity therefore flips to **working**.
+  - Unmatched is **not** an error: `200 {ok:true, matchedSessionId:null}` (never drop a signal).
+  - `event` missing or not `"turn_start"` → `400 {ok:false, error:"bad_event"}`. `"turn_start"` is the
+    only activity event in v1.
+  - `protocol` missing or ≠ `cln/1`, `projectDir` missing / empty / not a string, or `agent` missing /
+    not a string → `400 {ok:false,error:"bad_request"}`, checked before `event`. An unrecognized
+    `agent` *value* is not an error: it degrades to `other` (§7).
+  - **Producer**: Claude Code's `UserPromptSubmit` hook
+    (`integrations/claude/hooks/turn-start-notify.ps1` → `integrations/shared/post-activity.js`), fired
+    each time the user submits a prompt.
+  - **Known limitation**: Codex has no turn-start signal in v1 (no equivalent pre-turn hook), so a Codex
+    session stays **idle** after its first `agent-turn-complete` notification until a reply is consumed
+    or the next MCP `notify` arrives.
+  - **Known limitation**: hooks cannot know the MCP `sessionId`, so they always send `sessionId:null` and
+    fall through to the `projectDir` + `agent` rule. When **two sessions of the same agent share a**
+    **`projectDir`**, correlation picks the newest by `startedAt`: a turn started in the older window
+    un-idles the newer one (the same ambiguity applies to hook `/notify`). Per-session binding (Claude
+    session id ↔ MCP `sessionId`) is future work.
 
 ### Notification ingest — MCP `notify`/`ask` AND hooks
 - `POST /notify`
   body `{protocol, sessionId|null, projectDir, agent, type, title?, summary, replyable?:bool, source, ts, meta?}`
   → `200 {ok:true, notificationId, requestId|null, matchedSessionId|null}`
+  - Bodies whose `protocol` is absent or ≠ `cln/1` are dropped with `400 {ok:false,error:"bad_request"}` (§0).
   - **Correlation (keystone)** — resolve target session, in order:
     1. exact `sessionId` if present and known;
     2. else newest **active** session with matching `projectDir` **and** `agent`;
@@ -162,16 +218,23 @@ NotificationSource : "hook" | "mcp"
   Blocks up to `min(waitSec, remaining-until-deadline)`. Returns one of:
   - `200 {status:"reply", text}` — a reply arrived (returned exactly once);
   - `200 {status:"pending"}` — `waitSec` elapsed, request still open → caller should poll again;
-  - `200 {status:"timeout"}` — request deadline passed with no reply;
+  - `200 {status:"timeout"}` — request deadline passed with no reply, returned repeatedly (idempotent)
+    for a timed-out request;
   - `200 {status:"consumed"}` — reply already returned to a prior wait;
   - `404 {status:"unknown"}` — no such requestId.
   `ask` loops re-polling on `pending` until its own deadline.
+  - **On deadline**: when a request's deadline passes with no reply, the Hub un-waits the asking
+    session exactly as `turn_start` does (`state:"active"`, `lastNotificationType:null`, WS
+    `session_updated`), because the agent resumes work as soon as `ask` returns. This happens even if
+    no `/reply/wait` poll is in flight (the Hub sweeps expired requests every ~5s).
 - `POST /reply` — subscriber client sends the reply (remote ⇒ token).
   body `{protocol, requestId, text}` →
-  - `200 {ok:true}` — accepted; wakes the waiting `reply/wait`; broadcasts `reply_consumed`; session → `active`;
+  - `200 {ok:true}` — accepted; wakes the waiting `reply/wait`; broadcasts `reply_consumed`; session → `active`, `lastNotificationType` → `null` (the turn resumes);
   - `409 {ok:false, reason:"consumed"}` — someone already replied (1 reply per request);
-  - `410 {ok:false, reason:"expired"}` — past deadline;
-  - `404 {ok:false, reason:"unknown"}`.
+  - `410 {ok:false, reason:"expired"}` — past deadline, for a retention window of ~10 minutes past the
+    deadline;
+  - `404 {ok:false, reason:"unknown"}` — no such requestId, or its ~10 minute retention window has
+    elapsed (both `/reply/wait` and `POST /reply` degrade to this once the request is forgotten).
 
 ### Query / meta
 - `GET /health` → `200 {ok:true, protocol:"cln/1", uptimeSec}` (open)
@@ -200,6 +263,10 @@ On connect the Hub immediately sends `hello` then `snapshot`. All frames are JSO
 {"type":"reply_consumed","requestId":"uuid"}   // lock the reply box on every device
 {"type":"pong"}
 ```
+
+**Open item**: a timed-out `ask` reaches devices only as `session_updated`; a dedicated
+`reply_expired` frame (or reuse of `reply_consumed`) to close open reply boxes is reserved for a
+later revision.
 
 **Client → server**
 ```jsonc

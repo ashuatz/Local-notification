@@ -91,9 +91,19 @@ class HubHttpServer {
     r.post('$b/sessions/heartbeat', (Request req) async {
       final body = await _body(req);
       if (body == null) return _json({'ok': false, 'error': 'bad_request'}, status: 400);
+
       final id = body['sessionId']?.toString();
-      final ok = id != null && registry.heartbeat(id, body['state']?.toString());
+      if (id == null) return _json({'ok': false, 'error': 'unknown_session'}, status: 404);
+
+      // A heartbeat is a coarse liveness ping; it must not clear `waiting`
+      // while the Hub still holds an open reply request for this session.
+      final ok = registry.heartbeat(
+        id,
+        body['state']?.toString(),
+        hasOpenReply: replies.hasOpenRequestFor(id),
+      );
       if (!ok) return _json({'ok': false, 'error': 'unknown_session'}, status: 404);
+
       return _json({'ok': true});
     });
 
@@ -104,9 +114,23 @@ class HubHttpServer {
       return _json({'ok': true});
     });
 
+    r.post('$b/sessions/activity', (Request req) async {
+      final body = await _body(req);
+      if (body == null) return _json({'ok': false, 'error': 'bad_request'}, status: 400);
+
+      final res = notifier.activity(body);
+      return _json(res.body, status: res.status);
+    });
+
     r.post('$b/notify', (Request req) async {
       final body = await _body(req);
       if (body == null) return _json({'ok': false, 'error': 'bad_request'}, status: 400);
+
+      // PROTOCOL §0: drop anything not tagged `protocol: "cln/1"`.
+      if (!Notifier.hasValidProtocol(body)) {
+        return _json({'ok': false, 'error': 'bad_request'}, status: 400);
+      }
+
       return _json(notifier.ingest(body));
     });
 
@@ -131,7 +155,7 @@ class HubHttpServer {
       final res = replies.submit(requestId, text);
       if (res.ok) {
         if (res.sessionId != null) {
-          registry.touch(res.sessionId!, state: SessionState.active);
+          registry.turnStart(res.sessionId!);
         }
         wsHub.broadcast({'type': 'reply_consumed', 'requestId': requestId});
         return _json({'ok': true});

@@ -4,7 +4,10 @@
 // argument, e.g. { type:"agent-turn-complete", "thread-id", "turn-id", cwd,
 // "last-assistant-message", ... }. Maps it to a cln notification. Always exits 0.
 
-const { postNotify } = require("../shared/post-notify-lib.js");
+// Codex has no turn-start event (only agent-turn-complete / approval events), so
+// there is no counterpart to the Claude UserPromptSubmit activity hook here.
+
+const { postNotify, cleanForNotification } = require("../shared/post-notify-lib.js");
 
 (async () => {
   let n = {};
@@ -15,7 +18,9 @@ const { postNotify } = require("../shared/post-notify-lib.js");
   }
 
   const type = n.type === "agent-turn-complete" ? "complete" : "custom";
-  const summary = String(n["last-assistant-message"] || "Codex finished a turn.").slice(0, 1000);
+  const summary =
+    cleanForNotification(String(n["last-assistant-message"] || ""), 1000) ||
+    "Codex finished a turn.";
   const projectDir = n.cwd || process.env.PROJECT_DIR || process.cwd();
 
   await postNotify({

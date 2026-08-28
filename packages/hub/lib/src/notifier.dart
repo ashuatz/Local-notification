@@ -10,6 +10,15 @@ class _DedupEntry {
   _DedupEntry(this.notificationId, this.ts, this.source);
 }
 
+/// Outcome of a `/sessions/activity` ingest: the HTTP [status] the caller
+/// should answer with, plus the JSON [body].
+class ActivityResult {
+  final int status;
+  final Map<String, dynamic> body;
+
+  ActivityResult(this.status, this.body);
+}
+
 /// Handles `/notify` ingest: session correlation, hook↔mcp dedup/upgrade,
 /// reply-request creation, and broadcasting (PROTOCOL §4).
 class Notifier {
@@ -31,6 +40,85 @@ class Notifier {
 
   int get _nowMs => DateTime.now().millisecondsSinceEpoch;
 
+  /// PROTOCOL §0: receivers MUST drop any body whose `protocol` field is
+  /// absent or not `cln/1`. Shared by `/notify` and `/sessions/activity`.
+  static bool hasValidProtocol(Map<String, dynamic> body) => body['protocol'] == kProtocol;
+
+  /// The one correlation rule (PROTOCOL §4), shared by `/notify` ingest and
+  /// `/sessions/activity`:
+  ///   1. exact [sessionId] if present and known;
+  ///   2. else newest **active** session matching [projectDir] AND [agent];
+  ///   3. else unmatched (`null`).
+  ///
+  /// [excludeWaiting] drops step-2 candidates that are blocked on an `ask`
+  /// (activity path only — see [activity]).
+  String? correlate({
+    Object? sessionId,
+    required String projectDir,
+    required String agent,
+    bool excludeWaiting = false,
+  }) {
+    if (sessionId is String && registry.byId(sessionId) != null) {
+      return sessionId;
+    }
+
+    final newest = registry.newestActiveByProject(
+      projectDir,
+      agent,
+      excludeWaiting: excludeWaiting,
+    );
+    if (newest == null) return null;
+
+    return newest.sessionId;
+  }
+
+  /// Handles `POST /sessions/activity` (PROTOCOL §4): a turn-start signal that
+  /// flips the correlated session back to "working" (state `active`,
+  /// `lastNotificationType` cleared).
+  ///
+  /// An unmatched signal is NOT an error — it is answered with
+  /// `matchedSessionId: null` and otherwise ignored.
+  ///
+  /// Sessions in `waiting` are excluded from project+agent correlation: a hook
+  /// signal carries no sessionId, and un-waiting a session that is blocked in
+  /// `ask` would hide the pending question. An explicit sessionId still wins.
+  ActivityResult activity(Map<String, dynamic> body, {int? now}) {
+    if (!hasValidProtocol(body)) {
+      return ActivityResult(400, {'ok': false, 'error': 'bad_request'});
+    }
+
+    final projectDir = body['projectDir'];
+    if (projectDir is! String || projectDir.isEmpty) {
+      return ActivityResult(400, {'ok': false, 'error': 'bad_request'});
+    }
+
+    final rawAgent = body['agent'];
+    if (rawAgent is! String) {
+      return ActivityResult(400, {'ok': false, 'error': 'bad_request'});
+    }
+
+    final event = body['event']?.toString();
+    if (!ActivityEvent.all.contains(event)) {
+      return ActivityResult(400, {'ok': false, 'error': 'bad_event'});
+    }
+
+    final agent = Agent.normalize(rawAgent);
+
+    final matched = correlate(
+      sessionId: body['sessionId'],
+      projectDir: projectDir,
+      agent: agent,
+      excludeWaiting: true,
+    );
+    if (matched == null) {
+      return ActivityResult(200, {'ok': true, 'matchedSessionId': null});
+    }
+
+    registry.turnStart(matched, now: now);
+
+    return ActivityResult(200, {'ok': true, 'matchedSessionId': matched});
+  }
+
   Map<String, dynamic> ingest(Map<String, dynamic> body, {int? now}) {
     final t = now ?? _nowMs;
     _pruneDedup(t);
@@ -44,12 +132,7 @@ class Notifier {
     final explicit = body['sessionId'];
 
     // 1) Correlation: exact id → newest active by project+agent → unmatched.
-    String? matched;
-    if (explicit is String && registry.byId(explicit) != null) {
-      matched = explicit;
-    } else {
-      matched = registry.newestActiveByProject(projectDir, agent)?.sessionId;
-    }
+    final matched = correlate(sessionId: explicit, projectDir: projectDir, agent: agent);
 
     final matchKey = matched ?? projectDir;
     final dedupKey = '$matchKey|$type';

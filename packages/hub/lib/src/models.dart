@@ -20,6 +20,11 @@ class NotificationType {
   }
 }
 
+class ActivityEvent {
+  static const turnStart = 'turn_start';
+  static const all = {turnStart};
+}
+
 class Agent {
   static const claude = 'claude';
   static const codex = 'codex';

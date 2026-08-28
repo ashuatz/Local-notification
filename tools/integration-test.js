@@ -4,7 +4,9 @@
 //   1. WS connect → hello + snapshot
 //   2. register a session via HTTP
 //   3. fire the REAL hook poster (integrations/shared/post-notify.js) → WS notification, correlated
-//   4. ask→reply round-trip: replyable notify → reply/wait long-poll → POST /reply → reply returned + reply_consumed
+//   4. turn-start activity signal → session_updated with state active + lastNotificationType null
+//   5. ask→reply round-trip: replyable notify → reply/wait long-poll → POST /reply → reply returned + reply_consumed
+//      (a consumed reply must also clear lastNotificationType)
 //
 //   CLN_HUB_HOST (default 127.0.0.1)  CLN_HUB_PORT (default 53319)
 "use strict";
@@ -124,7 +126,64 @@ async function main() {
   );
   check("hook notification source=hook", hookNotif.notification.source === "hook");
 
-  // 4) ask → reply round-trip (simulates the MCP `ask` tool path)
+  // the hook notification makes the session look "idle" (lastNotificationType=complete)
+  const afterHook = await waitFor(
+    (m) => m.type === "session_updated" && m.session.sessionId === sessionId && m.session.lastNotificationType === "complete",
+    4000,
+    "session_updated lastNotificationType=complete",
+  );
+  check("session marked idle by hook notification", afterHook.session.lastNotificationType === "complete");
+
+  // 4) turn-start activity signal → session flips back to working
+  inbox.length = 0;
+  const activity = await http("POST", "/sessions/activity", {
+    protocol: "cln/1",
+    projectDir,
+    agent: "claude",
+    event: "turn_start",
+    ts: Date.now(),
+  });
+  check(
+    "activity correlated to session",
+    activity.body.ok === true && activity.body.matchedSessionId === sessionId,
+    JSON.stringify(activity.body),
+  );
+  const afterActivity = await waitFor(
+    (m) => m.type === "session_updated" && m.session.sessionId === sessionId,
+    4000,
+    "session_updated after turn_start",
+  );
+  check(
+    "turn_start cleared lastNotificationType + state active",
+    afterActivity.session.lastNotificationType === null && afterActivity.session.state === "active",
+    JSON.stringify(afterActivity.session),
+  );
+
+  const badEvent = await http("POST", "/sessions/activity", {
+    protocol: "cln/1",
+    projectDir,
+    agent: "claude",
+    event: "turn_end",
+  });
+  check(
+    "unknown activity event rejected (bad_event)",
+    badEvent.status === 400 && badEvent.body.error === "bad_event",
+    JSON.stringify(badEvent.body),
+  );
+
+  const unmatched = await http("POST", "/sessions/activity", {
+    protocol: "cln/1",
+    projectDir: "D:\\itest\\nowhere",
+    agent: "claude",
+    event: "turn_start",
+  });
+  check(
+    "unmatched activity is ok with null matchedSessionId",
+    unmatched.status === 200 && unmatched.body.ok === true && unmatched.body.matchedSessionId === null,
+    JSON.stringify(unmatched.body),
+  );
+
+  // 5) ask → reply round-trip (simulates the MCP `ask` tool path)
   const ask = await http("POST", "/notify", {
     protocol: "cln/1",
     sessionId,
@@ -165,6 +224,11 @@ async function main() {
   const sess = await http("GET", "/sessions");
   const me = (sess.body.sessions || []).find((s) => s.sessionId === sessionId);
   check("session returned to active after reply", me && me.state === "active", JSON.stringify(me));
+  check(
+    "reply cleared lastNotificationType (session working again)",
+    me && me.lastNotificationType === null,
+    JSON.stringify(me),
+  );
 
   // second reply must be rejected (reply-once)
   const second = await http("POST", "/reply", { protocol: "cln/1", requestId, text: "again" });

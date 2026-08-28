@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Identity } from "../identity.js";
 import * as hub from "../hubClient.js";
+import { setSessionState } from "../lifecycle.js";
 
 // Each long-poll chunk; we loop until the overall timeout so a single HTTP
 // request never hangs too long (survives idle-connection timeouts).
@@ -55,32 +56,45 @@ export function registerAskTool(server: McpServer, id: Identity): void {
       const requestId = res.requestId;
       const deadline = Date.now() + timeoutSec * 1000;
 
-      while (Date.now() < deadline) {
-        const remaining = Math.ceil((deadline - Date.now()) / 1000);
-        const wait = Math.max(1, Math.min(CHUNK_SEC, remaining));
-        const r = await hub.replyWait(requestId, wait);
-        if (r.status === "reply" && typeof r.text === "string") {
-          return { content: [{ type: "text", text: `User replied:\n${r.text}` }] };
-        }
-        if (r.status === "timeout") break;
-        if (r.status === "consumed") {
-          return {
-            content: [{ type: "text", text: "The reply was already handled on another device." }],
-          };
-        }
-        if (r.status === "unknown" || r.status === "hub_down") {
-          return {
-            content: [
-              { type: "text", text: "Reply channel closed unexpectedly; proceeding without a reply." },
-            ],
-          };
-        }
-        // "pending" or "error" -> loop again until deadline
-      }
+      // The Hub put the session in `waiting`; keep the heartbeat saying so
+      // until this call returns (reply, timeout, or error), otherwise the next
+      // 15s ping would report "active" and drop the waiting badge.
+      setSessionState("waiting");
 
-      return {
-        content: [{ type: "text", text: "No reply received within the timeout; proceeding." }],
-      };
+      try {
+        while (Date.now() < deadline) {
+          const remaining = Math.ceil((deadline - Date.now()) / 1000);
+          const wait = Math.max(1, Math.min(CHUNK_SEC, remaining));
+          const r = await hub.replyWait(requestId, wait);
+          if (r.status === "reply" && typeof r.text === "string") {
+            return { content: [{ type: "text", text: `User replied:\n${r.text}` }] };
+          }
+          if (r.status === "timeout") break;
+          if (r.status === "consumed") {
+            return {
+              content: [{ type: "text", text: "The reply was already handled on another device." }],
+            };
+          }
+          if (r.status === "unknown" || r.status === "hub_down") {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: "Reply channel closed unexpectedly; proceeding without a reply.",
+                },
+              ],
+            };
+          }
+          // "pending" or "error" -> loop again until deadline
+        }
+
+        return {
+          content: [{ type: "text", text: "No reply received within the timeout; proceeding." }],
+        };
+      } finally {
+        // The agent resumes work the moment `ask` returns, however it returned.
+        setSessionState("active");
+      }
     },
   );
 }

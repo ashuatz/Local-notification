@@ -11,10 +11,11 @@ LocalSend처럼 **PC 자체가 서버(Hub)** 가 되어 LAN에서 자동 발견�
 
 ## 핵심 기능
 
-- **완료 알림** — Claude/Codex가 턴을 끝내면 자동으로 알림 발송 (`complete` / `error` / `needs_input` / `custom`)
+- **완료 알림** — Claude/Codex가 턴을 끝내면 자동으로 알림 발송 (`complete` / `error` / `needs_input` / `custom`). 알림 본문에는 **Claude가 마지막으로 한 말의 요약**이 담깁니다(마크다운·코드블록 제거).
+- **세션 패널** — 실제 동작 중인 세션만 표시 (턴 시작 시점을 알려주는 `UserPromptSubmit` 훅 필요 — 설치/재설치 시 자동 등록)
 - **1 결과 → 1 답장** — 블로킹 MCP 툴 `ask` 가 알림을 보내고 사용자의 답장 1개를 기다렸다가 그 텍스트를 세션으로 돌려줌 → 작업이 이어짐
 - **제로컨피그 탐색** — UDP 멀티캐스트로 PC 자동 발견 (+ 수동 IP / 최근 연결 히스토리)
-- **무클라우드** — 데이터가 외부로 나가지 않음 (LAN 직결)
+- **무클라우드** — 데이터가 외부로 나가지 않음 (LAN 직결). 단 하나의 예외는 **옵트인** `-SummaryLang` 뿐입니다 → [LLM 요약과 프라이버시](#llm-요약과-프라이버시)
 - **클라이언트 편의** — 별칭/#해시태그 기기명, 플로팅/최소화 컴팩트 뷰, 스와이프 삭제, Windows 토스트·트레이·로그인 시 자동시작, 인앱 연동 설치 버튼
 
 ---
@@ -43,7 +44,7 @@ Claude/Codex ──(Stop/Notification 훅 · Codex notify)──┐
 │                     #   standalone 실행: dart run bin/hub_server.dart
 ├─ mcp-server/        # TypeScript stdio MCP 서버 (tools: notify, ask) — 세션마다 기동
 ├─ app/              # Flutter 클라이언트 (Windows + Android + web), Hub를 데스크톱에 내장
-├─ integrations/     # Claude Stop/Notification 훅 · 공용 poster · session-notify 스킬 · Codex notify/AGENTS
+├─ integrations/     # Claude Stop/Notification/UserPromptSubmit 훅 · 공용 poster · session-notify 스킬 · Codex notify/AGENTS
 ├─ installer/        # install.ps1 / uninstall.ps1 / firewall.ps1 (Claude·Codex 연동 자동 설치)
 ├─ tools/            # ws-tail / reply / integration-test / mcp-smoke (개발 하네스)
 └─ docs/PROTOCOL.md  # 와이어 프로토콜 단일 진실원 (cln/1)
@@ -57,13 +58,29 @@ Claude/Codex ──(Stop/Notification 훅 · Codex notify)──┐
 1. 릴리스 zip 압축 해제 → `LocalNotification.exe` 실행 (첫 실행 시 방화벽 "개인 네트워크" 허용)
 2. 앱의 **"Set up Claude / Codex integration"** 버튼 클릭 → MCP+훅+스킬 자동 등록 *(전제: Node.js, PowerShell 7)*
    - 수동: `pwsh installer/install.ps1 -DryRun` → `pwsh installer/install.ps1 -Firewall`
-3. Claude/Codex 세션 재시작
+   - (옵션) `pwsh installer/install.ps1 -SummaryLang ko` → 완료 알림 요약을 **한국어 LLM 요약**으로 (턴 종료마다 `claude -p --model haiku` 1회 호출, 실패 시 원문 요약으로 자동 폴백)
+     - ⚠️ **이 옵션만은 로컬이 아닙니다**: Claude의 마지막 메시지를 최대 약 6,000자까지 **사용자 본인의 Claude 계정으로 Anthropic에 전송**합니다. 기본값은 **꺼짐**이고, `pwsh installer/install.ps1 -SummaryLang ''` 로 다시 끌 수 있습니다.
+3. Claude/Codex 세션 재시작 *(기존 사용자는 재설치해야 세션 패널용 `UserPromptSubmit` 훅이 등록됩니다)*
 
 ### 2) Android
 1. `LocalNotification.apk` 설치(출처 불명 허용) → 알림 권한 허용
 2. 같은 Wi-Fi에서 PC의 `IP:53319` 입력해 연결 (마지막 IP 자동복원 / 히스토리 드롭다운)
 
 > ⚠️ 사내·게스트 Wi-Fi는 **클라이언트 격리(기기간 차단)** 가 흔해 연결이 막힐 수 있습니다. 가정용 Wi-Fi/핫스팟으로 먼저 검증하세요.
+
+### LLM 요약과 프라이버시
+
+기본 동작은 완전한 로컬입니다. 알림 본문은 PC에서 마크다운을 제거해 만들고 LAN 밖으로 나가지 않습니다.
+
+`-SummaryLang` 을 켠 경우에만 예외입니다.
+
+- **무엇이 나가나** — Claude가 마지막으로 한 말(마크다운 제거 후 최대 약 6,000자)이 프롬프트로 전송됩니다.
+- **어디로** — 사용자 PC에 이미 로그인된 `claude` CLI를 통해 **사용자 본인의 Claude 계정**으로 Anthropic에 전송됩니다. cln 서버나 제3자는 관여하지 않습니다.
+- **언제** — 턴이 끝날 때마다 1회, 요약 대상 텍스트가 120자를 넘을 때만.
+- **기본값** — **꺼짐**. `-SummaryLang` 을 준 적이 없으면 호출 자체가 없습니다.
+- **끄는 법** — `pwsh installer/install.ps1 -SummaryLang ''` (Claude `settings.json` 의 `env.CLN_SUMMARY_LANG` 제거).
+
+요약용 중첩 호출은 도구·스킬·사용자 설정·MCP 서버가 모두 비활성화된 상태(`--tools "" --disable-slash-commands --setting-sources "" --strict-mcp-config`)로 실행되므로, 요약 대상 텍스트에 프롬프트 인젝션이 섞여 있어도 파일을 읽거나 명령을 실행할 수 없습니다.
 
 ---
 

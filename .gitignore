@@ -45,3 +45,6 @@ mcp-server/dist/
 .DS_Store
 Thumbs.db
 *.log
+
+# oh-my-codex local state/logs
+.omx/

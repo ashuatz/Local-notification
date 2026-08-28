@@ -39,7 +39,9 @@ class Hub {
 
   Future<void> start({bool enableDiscovery = true}) async {
     registry = SessionRegistry(ttl: config.sessionTtl)..startSweeper();
-    replies = ReplyManager();
+    // A timed-out `ask` means the agent resumed on its own: un-wait the session
+    // so clients stop showing "waiting for reply" forever (PROTOCOL §4).
+    replies = ReplyManager(onTimeout: registry.turnStart)..startSweeper();
     wsHub = WsHub(config: config, registry: registry, onReply: _onReply);
     wsHub.start();
     notifier = Notifier(
@@ -74,7 +76,7 @@ class Hub {
     final res = replies.submit(requestId, text);
     if (res.ok) {
       if (res.sessionId != null) {
-        registry.touch(res.sessionId!, state: SessionState.active);
+        registry.turnStart(res.sessionId!);
       }
       wsHub.broadcast({'type': 'reply_consumed', 'requestId': requestId});
     }
